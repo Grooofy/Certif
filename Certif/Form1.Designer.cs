@@ -82,6 +82,7 @@
             btnSelectData = new Button();
             btnSelectBg = new Button();
             btnGenerate = new Button();
+            btnCliche = new Button();
             lblStatus = new Label();
             txtHours = new TextBox();
             btnPlaceHours = new Button();
@@ -738,13 +739,23 @@
             // 
             btnGenerate.BackColor = Color.DarkOrange;
             btnGenerate.Font = new Font("Segoe UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
-            btnGenerate.Location = new Point(1986, 1125);
+            btnGenerate.Location = new Point(1930, 1090);
             btnGenerate.Name = "btnGenerate";
-            btnGenerate.Size = new Size(183, 85);
+            btnGenerate.Size = new Size(285, 60);
             btnGenerate.TabIndex = 9;
-            btnGenerate.Text = "Создать PDF";
+            btnGenerate.Text = "Сохранить PDF ▾";
             btnGenerate.UseVisualStyleBackColor = false;
             btnGenerate.Click += btnGenerate_Click;
+            //
+            // btnCliche
+            //
+            btnCliche.Font = btnGenerate.Font;
+            btnCliche.Location = new Point(1930, 1160);
+            btnCliche.Name = "btnCliche";
+            btnCliche.Size = btnGenerate.Size;
+            btnCliche.TabIndex = 10;
+            btnCliche.Text = "Сохранить клише ▾";
+            btnCliche.Click += btnGenerate_Click;
             // 
             // lblStatus
             // 
@@ -1259,6 +1270,7 @@
             Controls.Add(groupBox5);
             Controls.Add(lblStatus);
             Controls.Add(btnGenerate);
+            Controls.Add(btnCliche);
             Controls.Add(groupBox3);
             Controls.Add(btnSelectBg);
             Controls.Add(gbTableSettings);
@@ -1327,6 +1339,7 @@
         private Button btnSelectBg;
         private Button btnSelectData;
         private Button btnGenerate;
+        private Button btnCliche;
         private Label lblDataInfo;
         private Label lblFioHint;
         private Label lblStatus;

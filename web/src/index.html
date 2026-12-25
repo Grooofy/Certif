@@ -2,7 +2,18 @@
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://docs.google.com; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src https://docs.google.com https://*.googleusercontent.com;">
 <title>Сертификаты — локальная мастерская</title><style>/* STYLES */</style></head><body>
-<header><div class="brand"><span class="brand-icon">С</span><div><strong>Сертификаты</strong><small>Локальная мастерская</small></div></div><span class="offline"><i></i> Ваши файлы остаются на компьютере</span><button id="help">Как пользоваться</button><button class="primary" id="export">Скачать PDF ↗</button></header>
+<header><div class="brand"><span class="brand-icon">С</span><div><strong>Сертификаты</strong><small>Локальная мастерская</small></div></div><span class="offline"><i></i> Ваши файлы остаются на компьютере</span><button id="help">Как пользоваться</button><div class="save-options">
+<button id="cliche" class="" aria-expanded="false" aria-controls="clicheMenu">Сохранить клише ▾</button>
+<div id="clicheMenu" hidden>
+<button id="clicheSingle">Одним файлом</button>
+<button id="clicheSeparate">Каждый документ отдельно</button>
+</div></div>
+<div class="save-options">
+<button id="export" class="primary" aria-expanded="false" aria-controls="exportMenu">Сохранить PDF ▾</button>
+<div id="exportMenu" hidden>
+<button id="exportSingle">Одним файлом</button>
+<button id="exportSeparate">Каждый документ отдельно</button>
+</div></div></header>
 <main><aside class="left">
 <div class="section-heading"><span class="step">01</span><h2>Основа и участники</h2></div>
 <label class="upload" for="background"><span class="upload-icon">▧</span><strong>Загрузить фон</strong><small>PNG, JPG, BMP · любой размер</small></label><input hidden id="background" type="file" accept="image/png,image/jpeg,image/bmp">
@@ -32,7 +43,7 @@
 <label class="color-label">Цвет текста<input id="color" type="color" value="#244c43"><button id="pipette">Пипетка</button></label><label>Размер PDF<select id="paper"><option value="auto">По фону · длинная сторона 297 мм</option><option value="portrait">A4 · книжная</option><option value="landscape">A4 · альбомная</option></select></label><label>Экспортировать<select id="scope"><option value="all">Всех участников</option><option value="current">Только текущего</option></select></label>
 </aside></main>
 <dialog id="manualDialog"><form method="dialog"><h2>Список участников</h2><p>По одному имени на строку. Этот список заменит загруженную таблицу.</p><textarea id="names" rows="8" placeholder="Иванова Анна Сергеевна&#10;Петров Михаил Андреевич"></textarea><div class="dialog-actions"><button value="cancel">Отмена</button><button id="useNames" type="button" class="primary">Добавить участников</button></div></form></dialog>
-<dialog id="helpDialog"><h2>От списка к сертификатам</h2><ol><li>Загрузите изображение сертификата или используйте пример.</li><li>Добавьте Excel / CSV, Google Таблицу по ссылке или введите имена вручную.</li><li>Выберите надпись справа и её колонку. Для одинакового текста выберите «Общий для всех».</li><li>Перетащите надписи, настройте размер и проверьте нескольких участников.</li><li>Скачайте PDF. Сохраните шаблон, чтобы продолжить позже.</li></ol><p>Все функции, кроме Google Таблиц, работают без сети. Файлы обрабатываются на компьютере. После закрытия несохранённые настройки пропадут.</p><p>Поддерживаются старые JSON-пресеты Windows-приложения. После импорта проверьте положение надписей: браузер рисует шрифты немного иначе.</p><button id="closeHelp" class="primary">Понятно</button></dialog>
+<dialog id="helpDialog"><h2>От списка к сертификатам</h2><ol><li>Загрузите изображение сертификата или используйте пример.</li><li>Добавьте Excel / CSV, Google Таблицу по ссылке или введите имена вручную.</li><li>Выберите надпись справа и её колонку. Для одинакового текста выберите «Общий для всех».</li><li>Перетащите надписи, настройте размер и проверьте нескольких участников.</li><li>Выберите «Сохранить PDF» для документа с фоном или «Сохранить клише» для печати текста на готовом бланке. Для отдельных документов укажите папку, в которой нужно создать новую папку. Сохраните шаблон, чтобы продолжить позже.</li></ol><p>Все функции, кроме Google Таблиц, работают без сети. Файлы обрабатываются на компьютере. После закрытия несохранённые настройки пропадут.</p><p>Поддерживаются старые JSON-пресеты Windows-приложения. После импорта проверьте положение надписей: браузер рисует шрифты немного иначе.</p><button id="closeHelp" class="primary">Понятно</button></dialog>
 <dialog id="progressDialog"><h2>Собираем сертификаты</h2><progress id="progress" value="0" max="1"></progress><p id="progressText"></p><button id="cancelExport">Отменить</button></dialog>
 <script>/* XLSX */</script><script>/* PDFLIB */</script><script>/* ASSETS */</script><script>/* APP */</script>
 </body></html>

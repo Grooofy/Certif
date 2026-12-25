@@ -523,7 +523,37 @@ namespace Certif
 
         private void btnGenerate_Click(object sender, EventArgs e)
         {
-            // 1. Проверки: всё ли готово к генерации?
+            var button = (Button)sender;
+            bool cliche = button == btnCliche;
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Одним файлом", null, (_, _) => ExportPdf(cliche, false));
+            menu.Items.Add("Каждый документ отдельно", null, (_, _) => ExportPdf(cliche, true));
+            menu.Closed += (_, _) => BeginInvoke(new Action(menu.Dispose));
+            menu.Show(button, 0, button.Height);
+        }
+
+        private static string CreateExportFolder(string parent, string name)
+        {
+            for (int number = 1; ; number++)
+            {
+                string path = Path.Combine(parent, number == 1 ? name : $"{name} {number}");
+                if (Directory.Exists(path) || File.Exists(path)) continue;
+                return Directory.CreateDirectory(path).FullName;
+            }
+        }
+
+        private string DocumentName(DataRow row, int number)
+        {
+            string? column = cmbFioCol.SelectedItem?.ToString();
+            string name = column == null || column == SKIP_OPTION ? "" : row[column].ToString()!.Trim();
+            foreach (char invalid in Path.GetInvalidFileNameChars())
+                name = name.Replace(invalid, '_');
+            if (name.Length > 100) name = name[..100];
+            return $"{number:D3} {name}".TrimEnd(' ', '.') + ".pdf";
+        }
+
+        private void ExportPdf(bool cliche, bool separate)
+        {
             if (backgroundImage == null)
             {
                 MessageBox.Show("Сначала выберите фоновое изображение!", "Предупреждение", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -545,185 +575,191 @@ namespace Certif
                 return;
             }
 
-            // 2. Выбор места сохранения файла
-            using (SaveFileDialog sfd = new SaveFileDialog())
+            string name = cliche ? "Клише" : "Сертификаты";
+            string destination = "";
+            int saved = 0;
+            try
             {
-                sfd.Filter = "PDF файлы|*.pdf";
-                sfd.FileName = "Сертификаты.pdf";
-                sfd.Title = "Сохранить сертификаты как...";
-
-                if (sfd.ShowDialog() == DialogResult.OK)
+                if (separate)
                 {
-                    lblStatus.Text = "⏳ Генерация... Пожалуйста, подождите.";
-                    Application.DoEvents(); // Обновляем интерфейс, чтобы текст статуса успел измениться
+                    using var folder = new FolderBrowserDialog { Description = "Где создать папку «" + name + "»?", UseDescriptionForTitle = true };
+                    if (folder.ShowDialog(this) != DialogResult.OK) return;
+                    destination = CreateExportFolder(folder.SelectedPath, name);
+                }
+                else
+                {
+                    using var file = new SaveFileDialog { Filter = "PDF файлы|*.pdf", FileName = name + ".pdf" };
+                    if (file.ShowDialog(this) != DialogResult.OK) return;
+                    destination = file.FileName;
+                }
 
-                    try
+                using var combined = separate ? null : new PdfDocument();
+                int count = dataTable.Rows.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    lblStatus.Text = $"Генерация: {i + 1} из {count}...";
+                    lblStatus.Refresh();
+                    DataRow row = dataTable.Rows[i];
+                    using var single = separate ? new PdfDocument() : null;
+                    AddPdfPage(single ?? combined!, row, cliche);
+                    if (single != null)
                     {
-                        string fioCol = cmbFioCol.SelectedItem.ToString();
-                        string regCol = cmbRegCol.SelectedItem.ToString();
-                        int totalRows = dataTable.Rows.Count;
+                        string path = Path.Combine(destination, DocumentName(row, i + 1));
+                        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite);
+                        single.Save(stream);
+                        saved++;
+                    }
+                }
+                combined?.Save(destination);
+                lblStatus.Text = $"Готово! Страниц: {count}.";
+                MessageBox.Show(this, $"{name}. Файлов: {(separate ? count : 1)}\n{destination}", "Успех", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                lblStatus.Text = "Ошибка при генерации PDF.";
+                string details = separate ? $"\nСохранено файлов: {saved}\n{destination}" : "";
+                MessageBox.Show(this, ex.Message + details, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
 
-                        // 3. Создаем новый PDF документ
-                        using (PdfDocument pdf = new PdfDocument())
+        private void AddPdfPage(PdfDocument pdf, DataRow row, bool cliche)
+        {
+            // 4. Создаем чистый холст
+            using (Bitmap bmp = new Bitmap(backgroundImage.Width, backgroundImage.Height))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(cliche ? Color.Transparent : Color.White);
+                    if (!cliche)
+                        g.DrawImage(backgroundImage, 0, 0, backgroundImage.Width, backgroundImage.Height);
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+                    using (SolidBrush textBrush = new SolidBrush(globalTextColor))
+                    {
+                        // --- ОТРИСОВКА ФИО ---
+                        if (cmbFioCol.SelectedItem?.ToString() != SKIP_OPTION)
                         {
-                            for (int i = 0; i < totalRows; i++)
-                            {
-                                DataRow row = dataTable.Rows[i];
-
-                                lblStatus.Text = $"⏳ Генерация: {i + 1} из {totalRows}...";
-                                Application.DoEvents();
-
-                                // 4. Создаем чистый холст
-                                using (Bitmap bmp = new Bitmap(backgroundImage.Width, backgroundImage.Height))
-                                {
-                                    using (Graphics g = Graphics.FromImage(bmp))
-                                    {
-                                        // !!! ИСПРАВЛЕНИЕ 1: Заливаем холст белым цветом. 
-                                        // Это предотвращает превращение прозрачных областей в черные при сохранении в JPEG.
-                                        g.Clear(Color.White);
-
-                                        // Рисуем исходный фон поверх белого
-                                        g.DrawImage(backgroundImage, 0, 0, backgroundImage.Width, backgroundImage.Height);
-                                        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-
-                                        using (SolidBrush textBrush = new SolidBrush(globalTextColor))
-                                        {
-                                            // --- ОТРИСОВКА ФИО ---
-                                            if (cmbFioCol.SelectedItem?.ToString() != SKIP_OPTION)
-                                            {
-                                                string fioText = row[cmbFioCol.SelectedItem.ToString()].ToString();
-                                                SizeF fioSize = g.MeasureString(fioText, fontFio);
-                                                float fioX = Math.Max(0, (backgroundImage.Width - fioSize.Width) / 2f);
-                                                g.DrawString(fioText, fontFio, textBrush, fioX, (float)numFioY.Value);
-                                            }
-
-                                            // --- ОТРИСОВКА РЕГИОНА ---
-                                            if (cmbRegCol.SelectedItem?.ToString() != SKIP_OPTION)
-                                            {
-                                                string regText = row[cmbRegCol.SelectedItem.ToString()].ToString();
-                                                regText = $"({regText})";
-                                                SizeF regSize = g.MeasureString(regText, fontReg);
-                                                float regX = Math.Max(0, (backgroundImage.Width - regSize.Width) / 2f);
-                                                g.DrawString(regText, fontReg, textBrush, regX, (float)numRegY.Value);
-                                            }
-
-                                            // --- ОТРИСОВКА ЧАСОВ ---
-                                            string hoursText = txtHours.Text;
-                                            if (string.IsNullOrWhiteSpace(hoursText)) hoursText = " ";
-                                            g.DrawString(hoursText, fontHours, textBrush, (float)numHoursX.Value, (float)numHoursY.Value);
-
-                                            // --- ОТРИСОВКА МАСТЕРСКОЙ ---
-                                            if (cmbWorkshopCol.SelectedItem?.ToString() != SKIP_OPTION)
-                                            {
-                                                string workshopText = row[cmbWorkshopCol.SelectedItem.ToString()].ToString();
-                                                SizeF workshopSize = g.MeasureString(workshopText, fontWorkshop);
-                                                float workshopX = Math.Max(0, (backgroundImage.Width - workshopSize.Width) / 2f);
-                                                g.DrawString(workshopText, fontWorkshop, textBrush, workshopX, (float)numWorkshopY.Value);
-                                            }
-
-                                            // --- ОТРИСОВКА УРОВНЯ ---
-                                            if (cmbLevelCol.SelectedItem?.ToString() != SKIP_OPTION)
-                                            {
-                                                string levelText = row[cmbLevelCol.SelectedItem.ToString()].ToString();
-                                                g.DrawString(levelText, fontLevel, textBrush, (float)numLevelX.Value, (float)numLevelY.Value);
-                                            }
-
-                                            // --- ОТРИСОВКА ОТРЯДА ---
-                                            if (cmbSquadCol.SelectedItem?.ToString() != SKIP_OPTION)
-                                            {
-                                                string squadText = row[cmbSquadCol.SelectedItem.ToString()].ToString();
-                                                g.DrawString(squadText, fontSquad, textBrush, (float)numSquadX.Value, (float)numSquadY.Value);
-                                            }
-
-                                            // Дата (Рисуем ТОЛЬКО если поле не пустое)
-                                            string dateText = txtDate.Text;
-                                            if (!string.IsNullOrWhiteSpace(dateText) && fontDate != null)
-                                            {
-                                                g.DrawString(dateText, fontDate, textBrush, (float)numDateX.Value, (float)numDateY.Value);
-                                            }
-                                            // ==========================================
-                                            // 8. Основной текст благодарности (Рисуем ТОЛЬКО если поле не пустое)
-                                            // ==========================================
-                                            string mainText = "";
-                                            string selectedSource = cmbMainTextSource.SelectedItem?.ToString();
-
-                                            if (selectedSource == COMMON_TEXT_OPTION)
-                                            {
-                                                // Используем общий текст из поля ввода
-                                                mainText = txtMainText.Text;
-                                            }
-                                            else if (!string.IsNullOrEmpty(selectedSource))
-                                            {
-                                                // Берем текст из колонки таблицы для текущей строки
-                                                try
-                                                {
-                                                    mainText = row[selectedSource].ToString();
-                                                }
-                                                catch
-                                                {
-                                                    mainText = ""; // Если колонка не найдена, оставляем пустым
-                                                }
-                                            }
-
-                                            // Рисуем ТОЛЬКО если текст не пустой
-                                            if (!string.IsNullOrWhiteSpace(mainText) && fontMainText != null)
-                                            {
-                                                float mainTextWidth = (float)numMainTextWidth.Value;
-                                                float mainTextX = Math.Max(0, (backgroundImage.Width - mainTextWidth) / 2f);
-
-                                                using (StringFormat sf = new StringFormat())
-                                                {
-                                                    sf.Alignment = StringAlignment.Center;
-                                                    sf.LineAlignment = StringAlignment.Near;
-                                                    sf.FormatFlags = StringFormatFlags.LineLimit;
-
-                                                    RectangleF textRect = new RectangleF(mainTextX, (float)numMainTextY.Value, mainTextWidth, 2000f);
-                                                    g.DrawString(mainText, fontMainText, textBrush, textRect, sf);
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // 5. Конвертируем Bitmap в поток (MemoryStream) для PdfSharp
-                                    using (MemoryStream ms = new MemoryStream())
-                                    {
-                                        var encoderParams = new System.Drawing.Imaging.EncoderParameters(1);
-                                        encoderParams.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 95L);
-                                        var jpegCodec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
-
-                                        bmp.Save(ms, jpegCodec, encoderParams);
-
-                                        // !!! ИСПРАВЛЕНИЕ 2: Сбрасываем позицию потока в самое начало перед чтением !!!
-                                        ms.Position = 0;
-
-                                        // Создаем изображение для PDF из потока
-                                        XImage xImg = XImage.FromStream(ms);
-
-                                        // 6. Добавляем новую страницу в PDF
-                                        PdfPage page = pdf.AddPage();
-                                        page.Width = XUnit.FromPoint(bmp.Width);
-                                        page.Height = XUnit.FromPoint(bmp.Height);
-
-                                        // Рисуем изображение на странице PDF
-                                        using (XGraphics gfx = XGraphics.FromPdfPage(page))
-                                        {
-                                            gfx.DrawImage(xImg, 0, 0, page.Width, page.Height);
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 7. Сохраняем итоговый PDF файл на диск
-                            pdf.Save(sfd.FileName);
+                            string fioText = row[cmbFioCol.SelectedItem.ToString()].ToString();
+                            SizeF fioSize = g.MeasureString(fioText, fontFio);
+                            float fioX = Math.Max(0, (backgroundImage.Width - fioSize.Width) / 2f);
+                            g.DrawString(fioText, fontFio, textBrush, fioX, (float)numFioY.Value);
                         }
 
-                        lblStatus.Text = $"✅ Готово! Создано {totalRows} сертификатов.";
-                        MessageBox.Show($"Успешно создано {totalRows} сертификатов!\nФайл сохранен:\n{sfd.FileName}", "Успех", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        // --- ОТРИСОВКА РЕГИОНА ---
+                        if (cmbRegCol.SelectedItem?.ToString() != SKIP_OPTION)
+                        {
+                            string regText = row[cmbRegCol.SelectedItem.ToString()].ToString();
+                            regText = $"({regText})";
+                            SizeF regSize = g.MeasureString(regText, fontReg);
+                            float regX = Math.Max(0, (backgroundImage.Width - regSize.Width) / 2f);
+                            g.DrawString(regText, fontReg, textBrush, regX, (float)numRegY.Value);
+                        }
+
+                        // --- ОТРИСОВКА ЧАСОВ ---
+                        string hoursText = txtHours.Text;
+                        if (string.IsNullOrWhiteSpace(hoursText)) hoursText = " ";
+                        g.DrawString(hoursText, fontHours, textBrush, (float)numHoursX.Value, (float)numHoursY.Value);
+
+                        // --- ОТРИСОВКА МАСТЕРСКОЙ ---
+                        if (cmbWorkshopCol.SelectedItem?.ToString() != SKIP_OPTION)
+                        {
+                            string workshopText = row[cmbWorkshopCol.SelectedItem.ToString()].ToString();
+                            SizeF workshopSize = g.MeasureString(workshopText, fontWorkshop);
+                            float workshopX = Math.Max(0, (backgroundImage.Width - workshopSize.Width) / 2f);
+                            g.DrawString(workshopText, fontWorkshop, textBrush, workshopX, (float)numWorkshopY.Value);
+                        }
+
+                        // --- ОТРИСОВКА УРОВНЯ ---
+                        if (cmbLevelCol.SelectedItem?.ToString() != SKIP_OPTION)
+                        {
+                            string levelText = row[cmbLevelCol.SelectedItem.ToString()].ToString();
+                            g.DrawString(levelText, fontLevel, textBrush, (float)numLevelX.Value, (float)numLevelY.Value);
+                        }
+
+                        // --- ОТРИСОВКА ОТРЯДА ---
+                        if (cmbSquadCol.SelectedItem?.ToString() != SKIP_OPTION)
+                        {
+                            string squadText = row[cmbSquadCol.SelectedItem.ToString()].ToString();
+                            g.DrawString(squadText, fontSquad, textBrush, (float)numSquadX.Value, (float)numSquadY.Value);
+                        }
+
+                        // Дата (Рисуем ТОЛЬКО если поле не пустое)
+                        string dateText = txtDate.Text;
+                        if (!string.IsNullOrWhiteSpace(dateText) && fontDate != null)
+                        {
+                            g.DrawString(dateText, fontDate, textBrush, (float)numDateX.Value, (float)numDateY.Value);
+                        }
+                        // ==========================================
+                        // 8. Основной текст благодарности (Рисуем ТОЛЬКО если поле не пустое)
+                        // ==========================================
+                        string mainText = "";
+                        string selectedSource = cmbMainTextSource.SelectedItem?.ToString();
+
+                        if (selectedSource == COMMON_TEXT_OPTION)
+                        {
+                            // Используем общий текст из поля ввода
+                            mainText = txtMainText.Text;
+                        }
+                        else if (!string.IsNullOrEmpty(selectedSource))
+                        {
+                            // Берем текст из колонки таблицы для текущей строки
+                            try
+                            {
+                                mainText = row[selectedSource].ToString();
+                            }
+                            catch
+                            {
+                                mainText = ""; // Если колонка не найдена, оставляем пустым
+                            }
+                        }
+
+                        // Рисуем ТОЛЬКО если текст не пустой
+                        if (!string.IsNullOrWhiteSpace(mainText) && fontMainText != null)
+                        {
+                            float mainTextWidth = (float)numMainTextWidth.Value;
+                            float mainTextX = Math.Max(0, (backgroundImage.Width - mainTextWidth) / 2f);
+
+                            using (StringFormat sf = new StringFormat())
+                            {
+                                sf.Alignment = StringAlignment.Center;
+                                sf.LineAlignment = StringAlignment.Near;
+                                sf.FormatFlags = StringFormatFlags.LineLimit;
+
+                                RectangleF textRect = new RectangleF(mainTextX, (float)numMainTextY.Value, mainTextWidth, 2000f);
+                                g.DrawString(mainText, fontMainText, textBrush, textRect, sf);
+                            }
+                        }
                     }
-                    catch (Exception ex)
+                }
+
+                // 5. Конвертируем Bitmap в поток (MemoryStream) для PdfSharp
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    if (cliche)
                     {
-                        MessageBox.Show("Ошибка при генерации PDF:\n" + ex.Message, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        lblStatus.Text = "Произошла ошибка при генерации.";
+                        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    else
+                    {
+                        using var encoderParams = new System.Drawing.Imaging.EncoderParameters(1);
+                        encoderParams.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 95L);
+                        var jpegCodec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+                        bmp.Save(ms, jpegCodec, encoderParams);
+                    }
+                    ms.Position = 0;
+
+                    // Создаем изображение для PDF из потока
+                    using XImage xImg = XImage.FromStream(ms);
+
+                    // 6. Добавляем новую страницу в PDF
+                    PdfPage page = pdf.AddPage();
+                    page.Width = XUnit.FromPoint(bmp.Width);
+                    page.Height = XUnit.FromPoint(bmp.Height);
+
+                    // Рисуем изображение на странице PDF
+                    using (XGraphics gfx = XGraphics.FromPdfPage(page))
+                    {
+                        gfx.DrawImage(xImg, 0, 0, page.Width, page.Height);
                     }
                 }
             }

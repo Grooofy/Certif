@@ -46,9 +46,9 @@ function textFor(field,index,preview=false){
  return value;
 }
 function wrap(ctx,text,width){const result=[];for(const paragraph of String(text).replace(/\r/g,'').split('\n')){let line='';for(const word of paragraph.split(/\s+/)){if(!word)continue;const candidate=line?line+' '+word:word;if(ctx.measureText(candidate).width<=width){line=candidate;continue;}if(line){result.push(line);line='';}if(ctx.measureText(word).width<=width){line=word;continue;}for(const char of Array.from(word)){if(line&&ctx.measureText(line+char).width>width){result.push(line);line='';}line+=char;}}result.push(line);}return result;}
-function paint(canvas,index,preview=false){
+function paint(canvas,index,preview=false,cliche=false){
  if(canvas.width!==state.width)canvas.width=state.width;if(canvas.height!==state.height)canvas.height=state.height;
- const ctx=canvas.getContext('2d');drawBackground(ctx);const bounds=[];ctx.fillStyle=state.color;ctx.textBaseline='top';
+ const ctx=canvas.getContext('2d');if(cliche)ctx.clearRect(0,0,canvas.width,canvas.height);else drawBackground(ctx);const bounds=[];ctx.fillStyle=state.color;ctx.textBaseline='top';
  for(const [id,f] of Object.entries(state.fields)){
   if(!f.visible)continue;const text=textFor(f,index,preview);ctx.font=(f.italic?'italic ':'')+(f.bold?'bold ':'')+f.size+'px "'+(f.ownFont?f.font:state.font)+'", Arial';ctx.textAlign=f.align;
   const lines=wrap(ctx,text,f.width),height=Math.max(f.size*1.25,lines.length*f.size*1.25);
@@ -98,7 +98,24 @@ function requestGoogle(input,startRow=headerRow()){
  const {id,gid}=googleUrl(input);const callback='certifGoogle'+(++googleRequest);const url=new URL('https://docs.google.com/spreadsheets/d/'+id+'/gviz/tq');url.searchParams.set('gid',gid);url.searchParams.set('headers','1');url.searchParams.set('range','A'+(startRow||1)+':KN');url.searchParams.set('tqx','out:json;responseHandler:'+callback);url.searchParams.set('tq','select *');
  return new Promise((resolve,reject)=>{const script=document.createElement('script');script.referrerPolicy='no-referrer';let finished=false;const cleanup=()=>{clearTimeout(timer);script.remove();/* Absorb a late network response after timeout. */window[callback]=()=>{};setTimeout(()=>delete window[callback],60000);};const fail=message=>{if(finished)return;finished=true;cleanup();reject(new Error(message));};const timer=setTimeout(()=>fail('Google Таблица не ответила. Проверьте интернет и доступ «Все, у кого есть ссылка — Читатель».'),25000);window[callback]=data=>{if(finished)return;finished=true;cleanup();if(data?.status==='error'||!Array.isArray(data?.table?.cols)||!Array.isArray(data?.table?.rows)){reject(new Error('Google не предоставил данные. Проверьте доступ к таблице и gid вкладки.'));return;}const table=data.table;const matrix=[table.cols.map(c=>String(c.label||c.id||'')),...table.rows.map(r=>table.cols.map((_,i)=>{const cell=r.c?.[i];return String(cell?.f??cell?.v??'');}))];resolve(matrix);};script.onerror=()=>fail('Не удалось загрузить Google Таблицу. Проверьте интернет, ссылку и доступ для всех по ссылке.');script.src=url.href;document.head.append(script);});
 }
-async function exportPdf(){
+async function createExportFolder(parent,base){
+ for(let n=1;;n++){
+  const name=n===1?base:base+' '+n;
+  try{await parent.getDirectoryHandle(name);}
+  catch(e){
+   if(e.name==='TypeMismatchError')continue; // A file already has this name.
+   if(e.name!=='NotFoundError')throw e;
+   return parent.getDirectoryHandle(name,{create:true});
+  }
+ }
+}
+async function writeDocument(folder,name,bytes){
+ const file=await folder.getFileHandle(name,{create:true});
+ const stream=await file.createWritable();
+ try{await stream.write(bytes);await stream.close();}
+ catch(e){await stream.abort().catch(()=>{});throw e;}
+}
+async function exportPdf(cliche,separate){
  if(!rows.length)throw new Error('Добавьте список участников или введите имена вручную.');
  for(const [id,f]of Object.entries(state.fields))if(f.visible&&f.source!==null&&!headers.includes(f.source))throw new Error('Выберите существующую колонку для поля «'+LABELS[id]+'» или отключите его печать.');
  const fioColumn=state.fields.fio.source===null?headers.findIndex(h=>ALIASES.fio.test(h)):headers.indexOf(state.fields.fio.source);
@@ -107,11 +124,54 @@ async function exportPdf(){
  const indices=candidates.filter(i=>String(fioColumn>=0?rows[i][fioColumn]:state.fields.fio.text).trim());
  const skipped=candidates.length-indices.length;
  if(!indices.length)throw new Error('PDF не создан: у выбранных участников ФИО пустое.');
- await document.fonts.ready;cancelled=false;$('progress').max=indices.length;$('progress').value=0;$('progressText').textContent='Подготовка…';$('progressDialog').showModal();document.body.classList.add('busy');
- try{const pdf=await PDFLib.PDFDocument.create();const c=document.createElement('canvas');const mm=72/25.4;let pw,ph;if(state.paper==='portrait'){pw=210*mm;ph=297*mm;}else if(state.paper==='landscape'){pw=297*mm;ph=210*mm;}else{const scale=297*mm/Math.max(state.width,state.height);pw=state.width*scale;ph=state.height*scale;}
- for(let n=0;n<indices.length;n++){await new Promise(resolve=>setTimeout(resolve,0));if(cancelled){status('Экспорт отменён.');return;}const bounds=paint(c,indices[n]);const over=bounds.find(b=>b.overflow);if(over)throw new Error('Участник '+(indices[n]+1)+': «'+LABELS[over.id]+'» выходит за край листа. Уменьшите текст или передвиньте блок.');const blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.95));if(!blob)throw new Error('Не удалось создать изображение страницы.');const image=await pdf.embedJpg(await blob.arrayBuffer());const page=pdf.addPage([pw,ph]);const scale=Math.min(pw/state.width,ph/state.height),w=state.width*scale,h=state.height*scale;page.drawImage(image,{x:(pw-w)/2,y:(ph-h)/2,width:w,height:h});$('progress').value=n+1;$('progressText').textContent=(n+1)+' из '+indices.length;}
- if(cancelled){status('Экспорт отменён.');return;}const bytes=await pdf.save();if(cancelled){status('Экспорт отменён.');return;}download(new Blob([bytes],{type:'application/pdf'}),filename(state.name)+'.pdf');status('Готово! Скачан PDF: '+indices.length+' стр.'+(skipped?' Пропущено строк без ФИО: '+skipped+'.':''));
- }finally{$('progressDialog').close();document.body.classList.remove('busy');}
+ const base=cliche?'Клише':'Сертификаты';
+ let parent,folder,saved=0;
+ if(separate){
+  if(!window.showDirectoryPicker)throw new Error('Для выбора папки откройте приложение в Chrome или Edge на компьютере.');
+  try{parent=await window.showDirectoryPicker({mode:'readwrite'});}
+  catch(e){if(e.name==='AbortError'){status('Экспорт отменён.');return;}throw e;}
+ }
+ const summary=()=>folder?' Сохранено файлов: '+saved+' в папке «'+folder.name+'».':'';
+ cancelled=false;
+ $('progress').max=indices.length;$('progress').value=0;$('progressText').textContent='Подготовка…';
+ $('progressDialog').showModal();document.body.classList.add('busy');
+ try{
+  await document.fonts.ready;
+  const combined=separate?null:await PDFLib.PDFDocument.create();
+  const c=document.createElement('canvas');
+  const mm=72/25.4;let pw,ph;if(state.paper==='portrait'){pw=210*mm;ph=297*mm;}else if(state.paper==='landscape'){pw=297*mm;ph=210*mm;}else{const scale=297*mm/Math.max(state.width,state.height);pw=state.width*scale;ph=state.height*scale;}
+  for(const [n,index] of indices.entries()){
+   await new Promise(resolve=>setTimeout(resolve,0));
+   if(cancelled)break;
+   const over=paint(c,index,false,cliche).find(b=>b.overflow);
+   if(over)throw new Error('Участник '+(index+1)+': «'+LABELS[over.id]+'» выходит за край листа. Уменьшите текст или передвиньте блок.');
+   const blob=await new Promise(resolve=>c.toBlob(resolve,cliche?'image/png':'image/jpeg',.95));
+   if(!blob)throw new Error('Не удалось создать изображение страницы.');
+   const pdf=combined||await PDFLib.PDFDocument.create();
+   const bytes=await blob.arrayBuffer();
+   const image=cliche?await pdf.embedPng(bytes):await pdf.embedJpg(bytes);
+   const page=pdf.addPage([pw,ph]);
+   const scale=Math.min(pw/state.width,ph/state.height),w=state.width*scale,h=state.height*scale;
+   page.drawImage(image,{x:(pw-w)/2,y:(ph-h)/2,width:w,height:h});
+   if(separate){
+    const data=await pdf.save();
+    if(cancelled)break;
+    folder??=await createExportFolder(parent,base);
+    const fio=String(fioColumn>=0?rows[index][fioColumn]:state.fields.fio.text).trim();
+    const name=String(index+1).padStart(3,'0')+' '+filename(fio)+'.pdf';
+    await writeDocument(folder,name,data);
+    saved++;
+   }
+   $('progress').value=n+1;$('progressText').textContent=(n+1)+' из '+indices.length;
+  }
+  if(combined&&!cancelled){
+   const bytes=await combined.save();
+   if(!cancelled)download(new Blob([bytes],{type:'application/pdf'}),filename(state.name)+(cliche?' — Клише':'')+'.pdf');
+  }
+  if(cancelled){status('Экспорт отменён.'+summary());return;}
+  status('Готово!'+(separate?summary():' Скачан PDF: '+indices.length+' стр.')+(skipped?' Пропущено строк без ФИО: '+skipped+'.':''));
+ }catch(e){throw new Error(errorMessage(e)+summary());}
+ finally{$('progressDialog').close();document.body.classList.remove('busy');}
 }
 for(const key of ['size','x','y','width','align','text','visible','source']){
  $(key).addEventListener(key==='text'||['size','x','y','width'].includes(key)?'input':'change',()=>{const f=state.fields[selected];if(key==='visible')f.visible=$('visible').checked;else if(key==='source'){f.source=$('source').value||null;refreshEditor();}else if(['size','x','y','width'].includes(key)){const el=$(key);if(el.value===''||!Number.isFinite(el.valueAsNumber))return;f[key]=finite(el.valueAsNumber,Number(el.min)||0,Number(el.max)||state.width,f[key]);}else f[key]=$(key).value;changed();refreshFields();if(selected==='fio'&&key==='source')refreshPeople();render();});
@@ -141,13 +201,37 @@ $('resetBackground').onclick=()=>{background=null;state.background=null;state.de
 $('fontFile').onchange=safeAction(async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>15000000)throw new Error('Выберите шрифт размером до 15 МБ.');const data=await fileData(file),face=await prepareFont(data);if(customFace)document.fonts.delete(customFace);customFace=face;document.fonts.add(face);state.fontData=data;state.fontName=file.name;state.font='UserFont';refreshAll();changed();status('Шрифт загружен и будет включён в сохраняемый шаблон.');}finally{e.target.value='';}});
 $('dataFile').onchange=safeAction(async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>50000000)throw new Error('Размер таблицы должен быть меньше 50 МБ.');const bytes=await file.arrayBuffer();if(/\.(csv|tsv)$/i.test(file.name)){let text=new TextDecoder('utf-8').decode(bytes);if(text.includes('\ufffd'))text=new TextDecoder('windows-1251').decode(bytes);setTable(parseCsv(text),file.name);workbook=null;$('sheetLabel').hidden=true;}else{const next=XLSX.read(bytes,{type:'array'});const first=next.SheetNames.find(name=>XLSX.utils.sheet_to_json(next.Sheets[name],{header:1,defval:'',raw:false,range:0}).filter(row=>row.some(v=>String(v??'').trim())).length>=2);if(!first)throw new Error('В книге нет листа с заголовками и участниками.');const matrix=XLSX.utils.sheet_to_json(next.Sheets[first],{header:1,defval:'',raw:false,range:0});setTable(matrix,file.name,headerRow(),next.Sheets[first]['!merges']||[]);workbook=next;$('sheet').replaceChildren(...next.SheetNames.map(name=>option(name,name)));$('sheet').value=first;$('sheetLabel').hidden=next.SheetNames.length<2;}}finally{e.target.value='';}});
 $('sheet').onchange=safeAction(()=>{if(workbook)setTable(XLSX.utils.sheet_to_json(workbook.Sheets[$('sheet').value],{header:1,defval:'',raw:false,range:0}),'Лист «'+$('sheet').value+'»',headerRow(),workbook.Sheets[$('sheet').value]['!merges']||[]);});
-$('loadGoogle').onclick=safeAction(async()=>{googleUrl($('googleUrl').value.trim());$('loadGoogle').disabled=true;$('export').disabled=true;status('Загрузка Google Таблицы…');try{const selectedHeader=headerRow();const matrix=await requestGoogle($('googleUrl').value.trim(),selectedHeader);setTable(matrix,'Google Таблица',selectedHeader?1:0);if(selectedHeader)$('dataName').textContent='Google Таблица · '+rows.length+' строк · Заголовки: строка '+selectedHeader;workbook=null;$('sheetLabel').hidden=true;status('Google Таблица загружена: '+rows.length+' участников. Чтобы получить изменения, нажмите «Загрузить по ссылке» ещё раз.');}finally{$('loadGoogle').disabled=false;$('export').disabled=false;}});
+$('loadGoogle').onclick=safeAction(async()=>{googleUrl($('googleUrl').value.trim());$('loadGoogle').disabled=true;$('cliche').disabled=$('export').disabled=true;status('Загрузка Google Таблицы…');try{const selectedHeader=headerRow();const matrix=await requestGoogle($('googleUrl').value.trim(),selectedHeader);setTable(matrix,'Google Таблица',selectedHeader?1:0);if(selectedHeader)$('dataName').textContent='Google Таблица · '+rows.length+' строк · Заголовки: строка '+selectedHeader;workbook=null;$('sheetLabel').hidden=true;status('Google Таблица загружена: '+rows.length+' участников. Чтобы получить изменения, нажмите «Загрузить по ссылке» ещё раз.');}finally{$('loadGoogle').disabled=false;$('cliche').disabled=$('export').disabled=false;}});
 $('manual').onclick=()=>$('manualDialog').showModal();$('useNames').onclick=safeAction(()=>{const names=$('names').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);if(!names.length){$('names').setCustomValidity('Введите хотя бы одно имя.');$('names').reportValidity();return;}setTable([['ФИО'],...names.map(n=>[n])],'Ручной список',1);workbook=null;$('sheetLabel').hidden=true;$('manualDialog').close();});$('names').oninput=()=>$('names').setCustomValidity('');
 $('sample').onclick=()=>download(new Blob(['\uFEFFФИО;Регион;Мастерская;Уровень;Отряд\r\nИванова Анна Сергеевна;Владивосток;Робототехника;Базовый;Первый\r\nПетров Михаил Андреевич;Хабаровск;Дизайн;Продвинутый;Второй'],{type:'text/csv;charset=utf-8'}),'Пример участников.csv');
 $('preset').onchange=safeAction(async()=>{const id=$('preset').value;if(id==='custom')return;const preset=BUILTIN_PRESETS[id];await applyPreset(preset||defaults());status((preset?'Пресет «'+preset.PresetName+'» открыт.':'Встроенный шаблон открыт.')+(background?' Фон сохранён. Проверьте колонки и расположение текста.':preset?' Загрузите фон оригинала и проверьте колонки.':''));});
 $('savePreset').onclick=()=>{const saved=clone(state);if(saved.font!=='UserFont'&&!Object.values(saved.fields).some(f=>f.ownFont&&f.font==='UserFont')){saved.fontData=null;saved.fontName='';}download(new Blob([JSON.stringify(saved,null,2)],{type:'application/json'}),filename(state.name)+'.json');dirty=false;status('Шаблон скачан. Фон и пользовательский шрифт сохранены; участники не включены.');};
 $('presetFile').onchange=safeAction(async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>80000000)throw new Error('Файл шаблона слишком большой (максимум 80 МБ).');await applyPreset(JSON.parse(await file.text()));$('preset').value='custom';dirty=false;status('Шаблон открыт. Проверьте фон, колонки и расположение текста.');}finally{e.target.value='';}});
-$('export').onclick=safeAction(exportPdf);$('cancelExport').onclick=()=>{cancelled=true;$('progressText').textContent='Отмена…';};$('progressDialog').addEventListener('cancel',e=>{e.preventDefault();cancelled=true;});
+function closeMenus(){
+ for(const id of ['export','cliche']){
+  $(id+'Menu').hidden=true;
+  $(id).setAttribute('aria-expanded','false');
+ }
+}
+for(const id of ['export','cliche']){
+ const button=$(id),menu=$(id+'Menu');
+ button.onclick=()=>{
+  const open=menu.hidden;
+  closeMenus();
+  if(open){menu.hidden=false;button.setAttribute('aria-expanded','true');}
+ };
+ for(const mode of ['Single','Separate']){
+  $(id+mode).onclick=safeAction(()=>{
+   closeMenus();button.focus();
+   return exportPdf(id==='cliche',mode==='Separate');
+  });
+ }
+}
+document.addEventListener('click',e=>{if(!e.target.closest('.save-options'))closeMenus();});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){document.querySelector('.save-options [aria-expanded="true"]')?.focus();closeMenus();}
+});
+$('cancelExport').onclick=()=>{cancelled=true;$('progressText').textContent='Отмена…';};$('progressDialog').addEventListener('cancel',e=>{e.preventDefault();cancelled=true;});
 $('help').onclick=()=>$('helpDialog').showModal();$('closeHelp').onclick=()=>$('helpDialog').close();
 window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});new ResizeObserver(fit).observe($('stage'));
 async function init(){for(const [id,preset] of Object.entries(BUILTIN_PRESETS))$('preset').insertBefore(option(preset.PresetName,id),$('preset').querySelector('[value=custom]'));const face=new FontFace('Roboto Serif','url(data:font/ttf;base64,'+BUILTIN_FONT+')');await face.load();document.fonts.add(face);refreshAll();}

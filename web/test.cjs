@@ -1,6 +1,7 @@
 const {chromium}=require('playwright');
 const {PDFDocument}=require('pdf-lib');
 const fs=require('node:fs');const path=require('node:path');const assert=require('node:assert/strict');const {pathToFileURL}=require('node:url');
+async function choosePdf(page,id='export',mode='Single'){await page.click('#'+id);await page.click('#'+id+mode);}
 async function downloadBytes(page,action){const waiting=page.waitForEvent('download');await action();const download=await waiting;const file=await download.path();return fs.readFileSync(file);}
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.BROWSER_EXECUTABLE,headless:true});
@@ -45,13 +46,42 @@ async function downloadBytes(page,action){const waiting=page.waitForEvent('downl
  assert.equal(await page.locator('#fieldFont').inputValue(),'Verdana');
  assert.equal(await page.locator('#ownFont').isChecked(),false);
  await page.selectOption('#preset','default');
- await page.click('#export');assert.match(await page.locator('#status').textContent(),/Добавьте список/);
+ await choosePdf(page);assert.match(await page.locator('#status').textContent(),/Добавьте список/);
  await page.click('#manual');await page.fill('#names','Иванова Анна Сергеевна\nПетров Михаил Андреевич');await page.click('#useNames');assert.match(await page.locator('#dataName').textContent(),/2 строк/);
  await page.getByRole('button',{name:'Основной текст',exact:true}).click();await page.fill('#text','За успехи в учёбе\nи стремление к знаниям');
  assert.equal(await page.evaluate(()=>textFor(state.fields.main,0)),'За успехи в учёбе\nи стремление к знаниям');
  await page.click('#next');assert.match(await page.locator('#person option:checked').textContent(),/Петров/);
- await page.selectOption('#paper','portrait');const pdfBytes=await downloadBytes(page,()=>page.click('#export'));const pdf=await PDFDocument.load(pdfBytes);assert.equal(pdf.getPageCount(),2);assert.ok(Math.abs(pdf.getPage(0).getWidth()-595.276)<.1);
- await page.selectOption('#scope','current');const currentPdf=await PDFDocument.load(await downloadBytes(page,()=>page.click('#export')));assert.equal(currentPdf.getPageCount(),1);
+ await page.selectOption('#paper','portrait');const pdfBytes=await downloadBytes(page,()=>choosePdf(page));const pdf=await PDFDocument.load(pdfBytes);assert.equal(pdf.getPageCount(),2);assert.ok(Math.abs(pdf.getPage(0).getWidth()-595.276)<.1);
+ const cliche=await PDFDocument.load(await downloadBytes(page,()=>choosePdf(page,'cliche')));
+ assert.equal(cliche.getPageCount(),2);
+ assert.deepEqual(cliche.getPage(0).getSize(),pdf.getPage(0).getSize());
+ const separate=await page.evaluate(async function checkExport(){
+ const results=[],dirs=new Map([['Сертификаты',1],['Сертификаты 2',1],['Клише',1]]);
+ const picker=window.showDirectoryPicker;
+ window.showDirectoryPicker=async()=>({async getDirectoryHandle(name,options){
+  if(dirs.has(name))return dirs.get(name);
+  if(!options)throw new DOMException('','NotFoundError');
+  const folder={name,getFileHandle:async file=>({createWritable:async()=>({write:async bytes=>results.push([name,file,bytes]),close:async()=>{}})})};
+  dirs.set(name,folder);return folder;
+ }});
+ try{
+  for(const id of ['export','cliche']){
+   $(id).click();if($(id+'Menu').hidden)throw Error('menu');
+   await $(id+'Separate').onclick();
+   if($('status').classList.contains('error'))throw Error($('status').textContent);
+  }
+  const log=[];
+  for(const [dir,name,bytes] of results){
+   const pdf=await PDFLib.PDFDocument.load(bytes);
+   log.push([dir,name,pdf.getPageCount()]);
+  }
+  const c=document.createElement('canvas');paint(c,0,false,true);
+  const px=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+  return [log,px[3],px.some(v=>v!==0)];
+ }finally{window.showDirectoryPicker=picker;}
+});
+ assert.deepEqual(separate,[[['Сертификаты 3','001 Иванова Анна Сергеевна.pdf',1],['Сертификаты 3','002 Петров Михаил Андреевич.pdf',1],['Клише 2','001 Иванова Анна Сергеевна.pdf',1],['Клише 2','002 Петров Михаил Андреевич.pdf',1]],0,true]);
+ await page.selectOption('#scope','current');const currentPdf=await PDFDocument.load(await downloadBytes(page,()=>choosePdf(page)));assert.equal(currentPdf.getPageCount(),1);
  await page.getByRole('button',{name:'ФИО',exact:true}).click();const before=Number(await page.locator('#y').inputValue());await page.locator('#preview').focus();await page.keyboard.press('Shift+ArrowDown');assert.equal(Number(await page.locator('#y').inputValue()),before+10);
  // Automatic header detection and existing letter-based field mappings.
  await page.evaluate(()=>{
@@ -115,8 +145,8 @@ async function downloadBytes(page,action){const waiting=page.waitForEvent('downl
  const oldX=Number(await page.locator('#x').inputValue());
  await page.mouse.move(box.x+pos.x*box.width/pos.w,box.y+pos.y*box.height/pos.h);await page.mouse.down();await page.mouse.move(box.x+(pos.x+20)*box.width/pos.w,box.y+(pos.y+20)*box.height/pos.h);await page.mouse.up();
  assert.ok(Number(await page.locator('#x').inputValue())>oldX);
- await page.fill('#y',String(await page.evaluate(()=>state.height-1))); await page.click('#export');await page.waitForFunction(()=>!document.getElementById('progressDialog').open);assert.match(await page.locator('#status').textContent(),/выходит за край/);
- await page.fill('#y','260');await page.click('#manual');await page.fill('#names',Array.from({length:30},(_,i)=>'Участник '+i).join('\n'));await page.click('#useNames');await page.selectOption('#scope','all');await page.click('#export');await page.click('#cancelExport');await page.waitForFunction(()=>!document.getElementById('progressDialog').open);assert.match(await page.locator('#status').textContent(),/отменён/);
+ await page.fill('#y',String(await page.evaluate(()=>state.height-1))); await choosePdf(page);await page.waitForFunction(()=>!document.getElementById('progressDialog').open);assert.match(await page.locator('#status').textContent(),/выходит за край/);
+ await page.fill('#y','260');await page.click('#manual');await page.fill('#names',Array.from({length:30},(_,i)=>'Участник '+i).join('\n'));await page.click('#useNames');await page.selectOption('#scope','all');await choosePdf(page);await page.click('#cancelExport');await page.waitForFunction(()=>!document.getElementById('progressDialog').open);assert.match(await page.locator('#status').textContent(),/отменён/);
  // Google request URL and protocol tested with a controlled response; live smoke is separate.
  await context.setOffline(false);let requested;
  await page.route('https://docs.google.com/**',route=>{requested=new URL(route.request().url());const callback=requested.searchParams.get('tqx').match(/responseHandler:([^;]+)/)[1];return route.fulfill({contentType:'application/javascript',body:callback+'('+JSON.stringify({status:'ok',table:{cols:[{label:'ФИО'},{label:'Отряд'}],rows:[{c:[{v:'Из Google'},{v:7,f:'07'}]}]}})+');'});});
@@ -144,12 +174,12 @@ async function downloadBytes(page,action){const waiting=page.waitForEvent('downl
  const emptyNames='Регион;ФИО\nМосква;\nОмск;   \nКазань;Анна';
  await page.setInputFiles('#dataFile',{name:'empty-names.csv',mimeType:'text/csv',buffer:Buffer.from(emptyNames)});
  await page.waitForFunction(()=>rows.length===3);await page.selectOption('#scope','all');
- const filtered=await PDFDocument.load(await downloadBytes(page,()=>page.click('#export')));assert.equal(filtered.getPageCount(),1);
+ const filtered=await PDFDocument.load(await downloadBytes(page,()=>choosePdf(page)));assert.equal(filtered.getPageCount(),1);
  assert.match(await page.locator('#status').textContent(),/Пропущено строк без ФИО: 2/);
  let unexpectedDownloads=0;const onDownload=()=>unexpectedDownloads++;page.on('download',onDownload);
- await page.selectOption('#person','0');await page.selectOption('#scope','current');await page.click('#export');assert.match(await page.locator('#status').textContent(),/PDF не создан/);
+ await page.selectOption('#person','0');await page.selectOption('#scope','current');await choosePdf(page);assert.match(await page.locator('#status').textContent(),/PDF не создан/);
  await page.setInputFiles('#dataFile',{name:'all-empty.csv',mimeType:'text/csv',buffer:Buffer.from('ФИО;Регион\n;Москва\n   ;Омск')});
- await page.waitForFunction(()=>rows.length===2);await page.selectOption('#scope','all');await page.click('#export');assert.match(await page.locator('#status').textContent(),/PDF не создан/);assert.equal(unexpectedDownloads,0);page.off('download',onDownload);
+ await page.waitForFunction(()=>rows.length===2);await page.selectOption('#scope','all');await choosePdf(page);assert.match(await page.locator('#status').textContent(),/PDF не создан/);assert.equal(unexpectedDownloads,0);page.off('download',onDownload);
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
  assert.deepEqual(errors,[]);console.log('PASS: offline file launch; fonts; CSV; XLSX sheets; manual input; PDF pages and A4; keyboard placement; legacy and new presets; embedded background/font roundtrip; pipette; Google protocol/gid/error; responsive layout.');
  }finally{await browser.close();}
